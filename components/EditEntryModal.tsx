@@ -1,7 +1,12 @@
 import React, { useEffect, useState } from "react"
 import { Alert, Modal, Pressable, ScrollView, Text, View } from "react-native"
-import { Category, EditScope } from "../services/database"
-import { CategoryChips } from "./CategoryPicker"
+import {
+  Category,
+  EditScope,
+  SavingsGoal,
+  isSavingsCategory,
+} from "../services/database"
+import { CategoryChips, GoalChips } from "./CategoryPicker"
 import DateField from "./DateField"
 import { Button, Field } from "./ui"
 import { useModalStyles } from "./ConfirmationModal"
@@ -11,6 +16,8 @@ export interface EntryValues {
   name: string
   amount: number
   categoryId: number | null
+  // Savings goal the expense counts towards (expenses only)
+  goalId?: number | null
   // YYYY-MM-DD; only the entry itself has one, not its future months
   date?: string
 }
@@ -26,6 +33,8 @@ interface EditEntryModalProps {
   future?: EntryValues
   // Shows the category chips (expenses only)
   categories?: Category[]
+  // Offered when a savings category is chosen (expenses only)
+  goals?: SavingsGoal[]
   onSave: (values: EntryValues, scope: EditScope) => void
   onCancel: () => void
 }
@@ -51,6 +60,7 @@ export default function EditEntryModal({
   initial,
   future,
   categories,
+  goals = [],
   onSave,
   onCancel,
 }: EditEntryModalProps) {
@@ -58,6 +68,7 @@ export default function EditEntryModal({
   const [name, setName] = useState("")
   const [amount, setAmount] = useState("")
   const [categoryId, setCategoryId] = useState<number | null>(null)
+  const [goalId, setGoalId] = useState<number | null>(null)
   const [date, setDate] = useState<string | null>(null)
   const modalStyles = useModalStyles()
   const styles = useStyles()
@@ -67,7 +78,18 @@ export default function EditEntryModal({
     setName(values.name)
     setAmount(String(values.amount))
     setCategoryId(values.categoryId)
+    setGoalId(values.goalId ?? null)
     setDate(values.date ?? null)
+  }
+
+  // Only savings categories can count towards a goal
+  const isSavings = (id: number | null) =>
+    isSavingsCategory(categories?.find((category) => category.id === id)?.name)
+  const showGoals = !!categories && isSavings(categoryId)
+
+  const changeCategory = (id: number | null) => {
+    setCategoryId(id)
+    if (!isSavings(id)) setGoalId(null)
   }
 
   // The modal stays mounted, so reset the form each time it opens. Repeating
@@ -102,6 +124,8 @@ export default function EditEntryModal({
         name: name.trim(),
         amount: numAmount,
         categoryId,
+        // Income has no goal, so leave it out rather than clearing it
+        goalId: categories ? (showGoals ? goalId : null) : undefined,
         date: scope === "entry" ? date ?? undefined : undefined,
       },
       scope
@@ -177,9 +201,26 @@ export default function EditEntryModal({
                 <CategoryChips
                   categories={categories}
                   selectedId={categoryId}
-                  onSelect={setCategoryId}
+                  onSelect={changeCategory}
                   layout="wrap"
                 />
+              </>
+            )}
+            {showGoals && (
+              <>
+                <Text style={[styles.label, styles.goalLabel]}>Savings goal</Text>
+                {goals.length > 0 ? (
+                  <GoalChips
+                    goals={goals}
+                    selectedId={goalId}
+                    onSelect={setGoalId}
+                    layout="wrap"
+                  />
+                ) : (
+                  <Text style={styles.note}>
+                    Create a goal on the Goals tab to count this towards it.
+                  </Text>
+                )}
               </>
             )}
           </ScrollView>
@@ -244,6 +285,9 @@ const useStyles = makeStyles(({ colors, spacing, radius, font }) => ({
     fontWeight: "500",
     color: colors.textMuted,
     marginBottom: 6,
+  },
+  goalLabel: {
+    marginTop: spacing.md,
   },
   buttons: {
     marginTop: spacing.lg,

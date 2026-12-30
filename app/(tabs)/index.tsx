@@ -5,6 +5,7 @@ import { Ionicons } from "@expo/vector-icons"
 import { useBudget } from "../../context/BudgetContext"
 import { UNCATEGORIZED } from "../../services/database"
 import CategoryBreakdown from "../../components/CategoryBreakdown"
+import GoalCard from "../../components/GoalCard"
 import TransactionRow from "../../components/TransactionRow"
 import {
   Button,
@@ -17,6 +18,7 @@ import {
 import { formatNaira, makeStyles, useTheme } from "../../theme"
 
 const RECENT_COUNT = 5
+const GOALS_COUNT = 3
 // Bright amber reads on the green hero card in both themes
 const HERO_WARNING = "#F2C14E"
 
@@ -39,6 +41,7 @@ export default function Index() {
     monthlyIncome,
     monthlyExpenses,
     monthlyBudget,
+    goals,
     isLoading,
     error,
     refreshData,
@@ -99,6 +102,11 @@ export default function Index() {
     year: "numeric",
   })
   const monthBalance = monthlyIncome - monthlyExpenses
+  // Goals still in progress come first
+  const dashboardGoals = [
+    ...goals.filter((goal) => goal.saved < goal.target_amount),
+    ...goals.filter((goal) => goal.saved >= goal.target_amount),
+  ].slice(0, GOALS_COUNT)
 
   // Budget progress: green, amber from 80%, red once it's exceeded
   const budgetShare = monthlyBudget ? monthlyExpenses / monthlyBudget : 0
@@ -208,6 +216,34 @@ export default function Index() {
           limit={3}
           title="Top categories"
         />
+      )}
+
+      {dashboardGoals.length > 0 && (
+        <Card style={styles.goalsCard}>
+          <SectionTitle
+            title="Savings goals"
+            action={
+              <Pressable
+                onPress={() => router.push("/goalsScreen")}
+                hitSlop={8}>
+                <Text style={styles.seeAll}>See all</Text>
+              </Pressable>
+            }
+          />
+          {dashboardGoals.map((goal) => (
+            <GoalCard
+              key={goal.id}
+              goal={goal}
+              compact
+              onPress={() =>
+                router.push({
+                  pathname: "/goalScreen",
+                  params: { id: String(goal.id) },
+                })
+              }
+            />
+          ))}
+        </Card>
       )}
 
       <SectionTitle title="Recent activity" />
@@ -328,5 +364,14 @@ const useStyles = makeStyles(({ colors, spacing, radius, font }) => ({
   },
   action: {
     flex: 1,
+  },
+  goalsCard: {
+    marginBottom: spacing.xl,
+    paddingBottom: spacing.sm,
+  },
+  seeAll: {
+    fontSize: font.label,
+    fontWeight: "600",
+    color: colors.primary,
   },
 }))

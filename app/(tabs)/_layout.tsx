@@ -11,6 +11,7 @@ const TAB_ICONS: Record<string, [IconName, IconName]> = {
   addExpenseScreen: ["arrow-up-circle-outline", "arrow-up-circle"],
   addIncomeScreen: ["arrow-down-circle-outline", "arrow-down-circle"],
   plannedPurchasesScreen: ["cart-outline", "cart"],
+  goalsScreen: ["flag-outline", "flag"],
   statsScreen: ["stats-chart-outline", "stats-chart"],
 }
 
@@ -106,6 +107,20 @@ export default function TabsLayout() {
               icon="add"
               label="Add planned purchase"
               onPress={() => router.push("/addPurchaseScreen")}
+            />
+          ),
+        }}
+      />
+      <Tabs.Screen
+        name="goalsScreen"
+        options={{
+          title: "Goals",
+          headerTitle: "Savings Goals",
+          headerRight: () => (
+            <HeaderButton
+              icon="add"
+              label="Add savings goal"
+              onPress={() => router.push("/goalFormScreen")}
             />
           ),
         }}

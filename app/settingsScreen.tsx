@@ -434,8 +434,8 @@ export default function SettingsScreen() {
           <Text style={styles.groupLabel}>Data</Text>
           <Card style={styles.card}>
             <Text style={styles.settingHint}>
-              Deletes all income, expenses and planned purchases on this phone.
-              This can't be undone.
+              Deletes all income, expenses, planned purchases and savings goals
+              on this phone. This can't be undone.
             </Text>
             <Button
               title="Clear All Data"

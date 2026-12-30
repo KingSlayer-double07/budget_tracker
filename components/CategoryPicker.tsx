@@ -1,32 +1,33 @@
 import React from "react"
 import { Pressable, ScrollView, Text, View } from "react-native"
-import { Category, UNCATEGORIZED } from "../services/database"
+import { Category, SavingsGoal, UNCATEGORIZED } from "../services/database"
 // Only needed by CategoryPickerModal below
 // import { Modal } from "react-native"
 // import { Button } from "./ui"
 // import { useModalStyles } from "./ConfirmationModal"
 import { makeStyles } from "../theme"
 
-interface CategoryChipsProps {
-  categories: Category[]
+interface Option {
+  id: number | null
+  name: string
+}
+
+interface OptionChipsProps {
+  options: Option[]
   selectedId: number | null
-  onSelect: (categoryId: number | null) => void
+  onSelect: (id: number | null) => void
   // Single scrolling row (for forms) or wrapped onto several lines
   layout?: "row" | "wrap"
 }
 
-// Tappable category chips, with Uncategorized as the "no category" choice
-export function CategoryChips({
-  categories,
+// A row of tappable chips, one of which is selected
+export function OptionChips({
+  options,
   selectedId,
   onSelect,
   layout = "row",
-}: CategoryChipsProps) {
+}: OptionChipsProps) {
   const styles = useStyles()
-  const options: { id: number | null; name: string }[] = [
-    ...categories,
-    { id: null, name: UNCATEGORIZED },
-  ]
 
   const chips = options.map((option) => {
     const selected = option.id === selectedId
@@ -59,6 +60,40 @@ export function CategoryChips({
       keyboardShouldPersistTaps="handled">
       {chips}
     </ScrollView>
+  )
+}
+
+interface CategoryChipsProps {
+  categories: Category[]
+  selectedId: number | null
+  onSelect: (categoryId: number | null) => void
+  layout?: "row" | "wrap"
+}
+
+// Tappable category chips, with Uncategorized as the "no category" choice
+export function CategoryChips({ categories, ...props }: CategoryChipsProps) {
+  return (
+    <OptionChips
+      options={[...categories, { id: null, name: UNCATEGORIZED }]}
+      {...props}
+    />
+  )
+}
+
+interface GoalChipsProps {
+  goals: SavingsGoal[]
+  selectedId: number | null
+  onSelect: (goalId: number | null) => void
+  layout?: "row" | "wrap"
+}
+
+// Tappable savings goal chips, with "No goal" to leave the expense unlinked
+export function GoalChips({ goals, ...props }: GoalChipsProps) {
+  return (
+    <OptionChips
+      options={[...goals, { id: null, name: "No goal" }]}
+      {...props}
+    />
   )
 }
 

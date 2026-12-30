@@ -8,10 +8,11 @@ import {
   UNCATEGORIZED,
   EditScope,
   toLocalDateString,
+  isSavingsCategory,
 } from "../../services/database"
 import { NotificationService } from "../../services/NotificationService"
 import ConfirmationModal from "../../components/ConfirmationModal"
-import { CategoryChips } from "../../components/CategoryPicker"
+import { CategoryChips, GoalChips } from "../../components/CategoryPicker"
 import EditEntryModal, { EntryValues } from "../../components/EditEntryModal"
 import TransactionRow from "../../components/TransactionRow"
 import DateField from "../../components/DateField"
@@ -39,6 +40,10 @@ interface ExpenseEntry {
   next_name: string | null
   next_amount: number | null
   next_category_id: number | null
+  // Savings goal the expense counts towards, with its name
+  goal_id: number | null
+  goal_name: string | null
+  next_goal_id: number | null
 }
 
 // What a repeating expense records in later months
@@ -48,11 +53,13 @@ const futureValues = (expense: ExpenseEntry): EntryValues =>
         name: expense.next_name ?? expense.item,
         amount: expense.next_amount,
         categoryId: expense.next_category_id,
+        goalId: expense.next_goal_id,
       }
     : {
         name: expense.item,
         amount: expense.amount,
         categoryId: expense.category_id,
+        goalId: expense.goal_id,
       }
 
 // The monthly reminder is keyed by the name later months record
@@ -65,6 +72,8 @@ export default function AddExpenseScreen() {
   const [isRecurring, setIsRecurring] = useState(false)
   const [recurringDate, setRecurringDate] = useState("")
   const [categoryId, setCategoryId] = useState<number | null>(null)
+  // Savings goal, offered when a savings category is chosen
+  const [goalId, setGoalId] = useState<number | null>(null)
   // YYYY-MM-DD when back-dated; null means today, worked out when saving
   const [date, setDate] = useState<string | null>(null)
   // Expense being edited from the history list
@@ -81,10 +90,21 @@ export default function AddExpenseScreen() {
     refreshData,
     deleteSelectedExpense,
     categories,
+    goals,
     editExpense,
   } = useBudget()
   const styles = useStyles()
   const { colors } = useTheme()
+
+  // Only savings categories can count towards a goal
+  const isSavings = (id: number | null) =>
+    isSavingsCategory(categories.find((category) => category.id === id)?.name)
+  const showGoals = isSavings(categoryId)
+
+  const changeCategory = (id: number | null) => {
+    setCategoryId(id)
+    if (!isSavings(id)) setGoalId(null)
+  }
 
   const handleSaveExpense = async () => {
     if (!description.trim() || !amount.trim()) {
@@ -105,7 +125,8 @@ export default function AddExpenseScreen() {
         isRecurring,
         recurringDate,
         categoryId,
-        date ?? undefined
+        date ?? undefined,
+        showGoals ? goalId : null
       )
       if (success) {
         // Schedule notification for recurring expense if date is provided
@@ -136,6 +157,7 @@ export default function AddExpenseScreen() {
         setIsRecurring(false)
         setRecurringDate("")
         setCategoryId(null)
+        setGoalId(null)
         setDate(null)
       } else {
         Alert.alert("Error", "Failed to add expense. Please try again.")
@@ -222,7 +244,8 @@ export default function AddExpenseScreen() {
       values.amount,
       values.categoryId,
       scope,
-      values.date
+      values.date,
+      values.goalId
     )
     if (!success) {
       Alert.alert("Error", "Failed to save the changes. Please try again.")
@@ -295,9 +318,27 @@ export default function AddExpenseScreen() {
           <CategoryChips
             categories={categories}
             selectedId={categoryId}
-            onSelect={setCategoryId}
+            onSelect={changeCategory}
           />
         </View>
+        {showGoals && (
+          <>
+            <Text style={styles.label}>Savings goal</Text>
+            {goals.length > 0 ? (
+              <View style={styles.categoryPicker}>
+                <GoalChips
+                  goals={goals}
+                  selectedId={goalId}
+                  onSelect={setGoalId}
+                />
+              </View>
+            ) : (
+              <Text style={styles.goalHint}>
+                Create a goal on the Goals tab to count this saving towards it.
+              </Text>
+            )}
+          </>
+        )}
         <View style={styles.switchRow}>
           <Text style={styles.switchLabel}>Repeats monthly</Text>
           <Switch
@@ -371,10 +412,14 @@ export default function AddExpenseScreen() {
             date={item.date}
             recurringDay={item.is_recurring ? item.recurring_date : null}
             nextAmount={item.is_recurring ? item.next_amount : null}
-            tag={{
-              label: item.category_name ?? UNCATEGORIZED,
-              muted: !item.category_name,
-            }}
+            tag={
+              item.goal_name
+                ? { label: `Goal: ${item.goal_name}` }
+                : {
+                    label: item.category_name ?? UNCATEGORIZED,
+                    muted: !item.category_name,
+                  }
+            }
             onPress={() => setEditing(item)}
             onLongPress={() => handleLongPress(item)}
             onDelete={() => handleDelete(item)}
@@ -390,12 +435,14 @@ export default function AddExpenseScreen() {
           name: editing?.item ?? "",
           amount: editing?.amount ?? 0,
           categoryId: editing?.category_id ?? null,
+          goalId: editing?.goal_id ?? null,
           date: editing?.date,
         }}
         future={
           editing?.is_recurring ? futureValues(editing) : undefined
         }
         categories={categories}
+        goals={goals}
         onSave={handleSaveEdit}
         onCancel={() => setEditing(null)}
       />
@@ -433,6 +480,11 @@ const useStyles = makeStyles(({ colors, spacing, font }) => ({
     marginBottom: 6,
   },
   categoryPicker: {
+    marginBottom: spacing.md,
+  },
+  goalHint: {
+    fontSize: font.caption + 1,
+    color: colors.textSubtle,
     marginBottom: spacing.md,
   },
   switchRow: {

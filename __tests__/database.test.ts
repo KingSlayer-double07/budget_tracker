@@ -826,6 +826,97 @@ describe("savings goals", () => {
   })
 })
 
+describe("importing", () => {
+  const entry = (
+    kind: "income" | "expense",
+    name: string,
+    amount: number,
+    date: string,
+    extra: Partial<import("../services/database").ImportEntry> = {}
+  ) => ({ kind, name, amount, date, ...extra })
+
+  it("adds income and expenses together, with their category and goal", async () => {
+    const goal = (await database.addGoal("Rent", 1200000))!
+    const food = (await database.getCategories()).find((c) => c.name === "Food & Groceries")!.id
+    const result = await database.importEntries([
+      entry("expense", " Shoprite ", 12500, "2026-11-02", { categoryId: food }),
+      entry("expense", "Savings transfer", 50000, "2026-11-03", { goalId: goal }),
+      entry("income", "Salary", 350000, "2026-11-25"),
+    ])
+
+    expect(result).toEqual({ batch: expect.any(String), income: 1, expenses: 2 })
+    expect(await database.getTotalIncome()).toBe(350000)
+    expect(await database.getExpenses()).toEqual([
+      expect.objectContaining({ item: "Savings transfer", goal_id: goal, is_recurring: 0 }),
+      expect.objectContaining({ item: "Shoprite", category_name: "Food & Groceries" }),
+    ])
+    expect((await database.getGoals())[0].saved).toBe(50000)
+  })
+
+  it("adds nothing when any entry is invalid", async () => {
+    const result = await database.importEntries([
+      entry("expense", "Fine", 100, "2026-11-02"),
+      entry("expense", "Future", 100, "2026-12-01"),
+    ])
+    expect(result).toBeNull()
+    expect(alertSpy).toHaveBeenCalledWith(
+      "Validation Error",
+      "Entry 2 (Future): Date cannot be in the future"
+    )
+    expect(await allRows("expenses")).toEqual([])
+    expect(await database.getLastImport()).toBeNull()
+  })
+
+  it("flags entries matching a recorded one by kind, date and amount", async () => {
+    await database.addExpense("Bread", 1200, false, "", null, "2026-11-02")
+    await database.addIncome("Salary", 350000, false, "", "2026-11-25")
+
+    expect(
+      await database.findPossibleDuplicates([
+        entry("expense", "POS SHOPRITE", 1200, "2026-11-02"),
+        // Only one is recorded, so a second identical purchase is new
+        entry("expense", "POS SHOPRITE", 1200, "2026-11-02"),
+        entry("expense", "Other day", 1200, "2026-11-03"),
+        entry("income", "Same amount, but income", 1200, "2026-11-02"),
+        entry("income", "SALARY NOV ACME", 350000, "2026-11-25"),
+      ])
+    ).toEqual([true, false, false, false, true])
+    expect(await database.findPossibleDuplicates([])).toEqual([])
+  })
+
+  it("remembers the category and goal of past expenses by name", async () => {
+    const goal = (await database.addGoal("Rent", 1200000))!
+    const [first, second] = await database.getCategories()
+    await database.addExpense("MTN Airtime", 1000, false, "", first.id, "2026-10-01")
+    await database.addExpense("mtn airtime", 1000, false, "", second.id, "2026-11-01")
+    await database.addExpense("Saving", 1000, false, "", first.id, "2026-11-01", goal)
+    await database.addExpense("No category", 1000, false, "")
+
+    const details = await database.getPastExpenseDetails()
+    // The latest one wins
+    expect(details.get("mtn airtime")).toEqual({ categoryId: second.id, goalId: null })
+    expect(details.get("saving")).toEqual({ categoryId: first.id, goalId: goal })
+    expect(details.has("no category")).toBe(false)
+  })
+
+  it("undoes an import, leaving other entries alone", async () => {
+    await database.addExpense("Typed in", 500, false, "")
+    const result = (await database.importEntries([
+      entry("expense", "Imported", 100, "2026-11-02"),
+      entry("income", "Imported income", 200, "2026-11-02"),
+    ]))!
+    expect(await database.getLastImport()).toEqual({
+      ...result,
+      importedAt: expect.any(String),
+    })
+
+    expect(await database.undoImport(result.batch)).toBe(2)
+    expect((await allRows("expenses")).map((row) => row.item)).toEqual(["Typed in"])
+    expect(await allRows("income")).toEqual([])
+    expect(await database.getLastImport()).toBeNull()
+  })
+})
+
 describe("backups", () => {
   const storeItem = (key: string) =>
     require("expo-secure-store").__store.get(key) ?? null

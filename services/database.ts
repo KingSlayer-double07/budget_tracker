@@ -348,8 +348,9 @@ export const initializeDatabase = async (): Promise<boolean> => {
     `)
 
     // Future-month values for repeating entries, so editing what later months
-    // record doesn't rewrite the month the entry was first added in; and the
-    // savings goal an expense counts towards
+    // record doesn't rewrite the month the entry was first added in; the
+    // savings goal an expense counts towards; and which CSV import added an
+    // entry, so the import can be undone
     const nextColumns: [string, string][] = [
       ["income", "next_name TEXT"],
       ["income", "next_amount REAL"],
@@ -358,6 +359,8 @@ export const initializeDatabase = async (): Promise<boolean> => {
       ["expenses", "next_category_id INTEGER"],
       ["expenses", "goal_id INTEGER"],
       ["expenses", "next_goal_id INTEGER"],
+      ["income", "import_batch TEXT"],
+      ["expenses", "import_batch TEXT"],
     ]
     for (const [table, definition] of nextColumns) {
       const name = definition.split(" ")[0]
@@ -1425,6 +1428,204 @@ export const getGoalActivity = async (
       )
     )) || []
   )
+}
+
+// ---- Importing ----
+
+export interface ImportEntry {
+  kind: "income" | "expense"
+  name: string
+  amount: number
+  // YYYY-MM-DD
+  date: string
+  // Expenses only
+  categoryId?: number | null
+  goalId?: number | null
+}
+
+export interface ImportResult {
+  // Identifies the import's entries, for undoImport
+  batch: string
+  income: number
+  expenses: number
+}
+
+// What was last imported, so it can be undone from Settings
+export const LAST_IMPORT_KEY = "last_import"
+
+export interface LastImport extends ImportResult {
+  // ISO time of the import
+  importedAt: string
+}
+
+// Which entries look like ones already recorded: the same kind, date and
+// amount. Names are ignored, as a bank's narration rarely matches what was
+// typed in. Each recorded entry matches at most one imported entry, so two
+// identical purchases on one day are both kept when only one is recorded.
+export const findPossibleDuplicates = async (
+  entries: Pick<ImportEntry, "kind" | "date" | "amount">[]
+): Promise<boolean[]> => {
+  if (entries.length === 0) return []
+  const dates = entries.map((entry) => entry.date).sort()
+  const [from, to] = [dates[0], dates[dates.length - 1]]
+  const recorded =
+    (await safeDatabaseOperation((db) =>
+      db.getAllAsync<{ kind: string; date: string; amount: number }>(
+        `SELECT 'income' AS kind, substr(date, 1, 10) AS date, amount FROM income
+         WHERE substr(date, 1, 10) BETWEEN ? AND ?
+         UNION ALL
+         SELECT 'expense' AS kind, substr(date, 1, 10) AS date, amount FROM expenses
+         WHERE substr(date, 1, 10) BETWEEN ? AND ?`,
+        [from, to, from, to]
+      )
+    )) || []
+
+  const key = (entry: { kind: string; date: string; amount: number }) =>
+    `${entry.kind}|${entry.date}|${entry.amount}`
+  const counts = new Map<string, number>()
+  for (const entry of recorded) {
+    counts.set(key(entry), (counts.get(key(entry)) ?? 0) + 1)
+  }
+  return entries.map((entry) => {
+    const left = counts.get(key(entry)) ?? 0
+    if (left === 0) return false
+    counts.set(key(entry), left - 1)
+    return true
+  })
+}
+
+// The category and savings goal of the latest expense with each name
+// (lower-cased), for filling in imported expenses that were seen before
+export const getPastExpenseDetails = async (): Promise<
+  Map<string, { categoryId: number | null; goalId: number | null }>
+> => {
+  const rows =
+    (await safeDatabaseOperation((db) =>
+      db.getAllAsync<{
+        item: string
+        category_id: number | null
+        goal_id: number | null
+      }>(
+        `SELECT item, category_id, goal_id FROM expenses
+         WHERE category_id IS NOT NULL ORDER BY date, id`
+      )
+    )) || []
+  const details = new Map<
+    string,
+    { categoryId: number | null; goalId: number | null }
+  >()
+  for (const row of rows) {
+    details.set(row.item.trim().toLowerCase(), {
+      categoryId: row.category_id,
+      goalId: row.goal_id,
+    })
+  }
+  return details
+}
+
+// Add imported entries all together: if any can't be added, none are.
+// Returns how many of each were added, or null when nothing was.
+export const importEntries = async (
+  entries: ImportEntry[]
+): Promise<ImportResult | null> => {
+  for (const [index, entry] of entries.entries()) {
+    const results = [
+      validateString(entry.name, "Name"),
+      validateAmount(entry.amount),
+      entry.amount > 0
+        ? { isValid: true }
+        : { isValid: false, error: "Amount must be more than zero" },
+      validateFullDate(entry.date),
+    ]
+    const problem = results.find((result) => !result.isValid)
+    if (problem) {
+      Alert.alert(
+        "Validation Error",
+        `Entry ${index + 1} (${entry.name || "no name"}): ${problem.error}`
+      )
+      return null
+    }
+  }
+
+  const batch = String(Date.now())
+  const result = await safeDatabaseOperation(async (db) => {
+    await db.execAsync("BEGIN TRANSACTION")
+    try {
+      for (const entry of entries) {
+        if (entry.kind === "income") {
+          await db.runAsync(
+            "INSERT INTO income (source, amount, date, import_batch) VALUES (?, ?, ?, ?)",
+            [entry.name.trim(), entry.amount, entry.date, batch]
+          )
+        } else {
+          await db.runAsync(
+            `INSERT INTO expenses (item, amount, date, category_id, goal_id, import_batch)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+            [
+              entry.name.trim(),
+              entry.amount,
+              entry.date,
+              entry.categoryId ?? null,
+              entry.goalId ?? null,
+              batch,
+            ]
+          )
+        }
+      }
+      await db.execAsync("COMMIT")
+    } catch (error) {
+      await db.execAsync("ROLLBACK")
+      throw error
+    }
+    return {
+      batch,
+      income: entries.filter((entry) => entry.kind === "income").length,
+      expenses: entries.filter((entry) => entry.kind === "expense").length,
+    }
+  })
+  if (!result) return null
+
+  const lastImport: LastImport = { ...result, importedAt: new Date().toISOString() }
+  await SecureStorageService.getInstance().saveSecureItem(
+    LAST_IMPORT_KEY,
+    JSON.stringify(lastImport)
+  )
+  return result
+}
+
+// The last import, or null if there's none to undo
+export const getLastImport = async (): Promise<LastImport | null> => {
+  const stored = await SecureStorageService.getInstance().getSecureItem(
+    LAST_IMPORT_KEY
+  )
+  if (!stored) return null
+  try {
+    return JSON.parse(stored) as LastImport
+  } catch {
+    return null
+  }
+}
+
+// Remove every entry an import added (including any edited since). Returns
+// how many were removed, or null if that failed.
+export const undoImport = async (batch: string): Promise<number | null> => {
+  const removed = await safeDatabaseOperation(async (db) => {
+    const income = await db.runAsync(
+      "DELETE FROM income WHERE import_batch = ?",
+      [batch]
+    )
+    const expenses = await db.runAsync(
+      "DELETE FROM expenses WHERE import_batch = ?",
+      [batch]
+    )
+    return income.changes + expenses.changes
+  })
+  if (removed === null) return null
+  const last = await getLastImport()
+  if (last?.batch === batch) {
+    await SecureStorageService.getInstance().deleteSecureItem(LAST_IMPORT_KEY)
+  }
+  return removed
 }
 
 export const clearIncomeTable = async (): Promise<boolean> => {

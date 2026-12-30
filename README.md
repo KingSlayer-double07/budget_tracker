@@ -9,6 +9,8 @@ Budget Tracker is more than just a ledger; it is a financial companion that help
 *   **Transaction Lifecycle Management**: Seamlessly add, delete, and categorize income and expenses.
 *   **Recurring Automation**: Intelligent logic to automatically handle monthly income and expenses based on user-defined dates.
 *   **Planned Purchases & Reminders**: A dedicated system to track future acquisitions with swipe-to-buy functionality that automatically converts plans into expense entries.
+*   **Savings Goals**: Set a target amount and an optional target date, and see your progress and how much a month you need to save to get there. Expenses in a savings category, such as Savings & Investments, can count towards a goal.
+*   **CSV Import**: Bring in transactions from a bank statement or spreadsheet exported as CSV, with possible duplicates left out and a one-tap undo.
 *   **Security Suite**: Dual-layer protection featuring biometric authentication (FaceID/Fingerprint) and a secure 4-digit passcode fallback.
 *   **Visual Analytics**: Real-time spending trend graphs to help identify financial patterns over weekly, monthly, or all-time scales.
 *   **Smart Notifications**: Automated alerts for recurring transaction due dates and budget threshold warnings.
@@ -61,6 +63,20 @@ The main screen provides a high-level summary of your financial health, displayi
 ### Managing Finances
 *   **Income/Expenses**: Enter the source/item name and amount. Toggle the "Recurring" switch to set a specific day of the month for automated logging.
 *   **Planned Purchases**: Track items you intend to buy. When you finally make the purchase, swipe the item in the list to "Mark as Bought," which automatically logs it as an expense and updates your balance.
+
+### Savings Goals
+*   Open the **Goals** tab and tap **+** to create a goal with a name, a target amount, an optional target date, and anything you've already saved towards it.
+*   Each goal shows how much you've saved, how much is left and, with a target date, how much a month you need to save to reach it on time. The dashboard shows your first three goals.
+*   **Linking expenses**: When you add an expense in a savings category (any category with "saving" or "invest" in its name, such as Savings & Investments), a **Savings goal** picker appears. Choose a goal and the expense counts towards it. Repeating expenses count each month they're recorded. Linked expenses are tagged with their goal in the expense list, and you can change the goal by editing the expense.
+*   **Adding money by hand**: On a goal's screen, use **Add Money** for savings that didn't go through your expenses (for example, money that was already in a savings account), or **Withdraw** when you take money out. These change the goal only, not your income or expenses. Swipe an entry in the goal's history to remove it.
+*   Deleting a goal keeps the expenses that were linked to it; they just stop counting towards a goal.
+
+### Importing from CSV
+*   In **Settings**, tap **Import from CSV** and choose the file. Most banks let you download a statement as CSV from internet banking or their app.
+*   The app finds the header row (skipping account details at the top of a statement) and guesses which columns hold the date, the description and the amounts. It handles separate debit and credit columns or a single amount column (negative amounts, a DR/CR column, or all spending), amounts like `₦12,500.00`, `(1,200)` or `5,000 DR`, and dates like `05/11/2026`, `2026-11-05` or `05-Nov-2026`. Check the choices on screen and change any that are wrong.
+*   Every row is listed before anything is added. Rows that match an entry you've already recorded (same date, amount and type) are left out as possible duplicates. Tap any row to leave it out or put it back. Rows that can't be imported, such as future dates or rows without an amount, are listed with the reason.
+*   Imported expenses get the category you last used for an expense with the same name, or a category you choose for the rest.
+*   To take an import back out, tap **Undo** after importing, or **Undo last import** in Settings. This removes everything that import added.
 
 ### Security & Settings
 Navigate to the Settings gear on the dashboard to:

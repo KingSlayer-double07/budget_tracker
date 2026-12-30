@@ -200,6 +200,10 @@ function AppContent() {
                   name="goalFormScreen"
                   options={{ title: "New Savings Goal" }}
                 />
+                <Stack.Screen
+                  name="importCsvScreen"
+                  options={{ title: "Import from CSV" }}
+                />
               </Stack>
             </TransactionsProvider>
           </BudgetProvider>

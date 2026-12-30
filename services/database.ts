@@ -1656,7 +1656,7 @@ export const clearPlannedPurchasesTable = async (): Promise<boolean> => {
 }
 
 export const clearAllData = async (): Promise<boolean> => {
-  return (
+  const cleared =
     (await safeDatabaseOperation(async (db) => {
       await db.runAsync("DELETE FROM income;")
       await db.runAsync("DELETE FROM expenses;")
@@ -1666,7 +1666,11 @@ export const clearAllData = async (): Promise<boolean> => {
       await db.runAsync("DELETE FROM savings_goals;")
       return true
     })) || false
-  )
+  // Nothing imported is left to undo
+  if (cleared) {
+    await SecureStorageService.getInstance().deleteSecureItem(LAST_IMPORT_KEY)
+  }
+  return cleared
 }
 
 // ---- Backups ----

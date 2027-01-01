@@ -84,6 +84,14 @@ Navigate to the Settings gear on the dashboard to:
 *   Configure a 4-digit Passcode.
 *   Set a **Budget Threshold**. The app will notify you once your total monthly expenses reach this specified limit.
 
+## Continuous Integration & Deployment
+GitHub Actions (`.github/workflows/ci.yml`) runs the type check and tests on every pull request and push. Each push to `main` that passes is then shipped to the Android **production** channel on EAS:
+*   The app's runtime version is a **fingerprint** of its native side (native modules, plugins and app config).
+*   If no production build has the current fingerprint, the native side changed, so CI starts a new `eas build`. Download and install the APK from expo.dev once it finishes.
+*   Otherwise CI publishes an `eas update`, which phones running that build download the next time the app starts.
+
+**Setup:** create an access token on expo.dev (Account settings → Access tokens) and add it to the GitHub repository as an Actions secret named `EXPO_TOKEN`. The Android signing keystore must already be stored on EAS, as CI can't create one; running `eas build -p android` once on your own computer sets that up. Deploys can also be started by hand from the Actions tab (**CI** → **Run workflow**).
+
 ## Contributing
 Contributions make the open-source community an amazing place to learn, inspire, and create. Any contributions you make are **greatly appreciated**.
 

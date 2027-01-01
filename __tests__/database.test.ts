@@ -666,6 +666,257 @@ describe("back-dating entries", () => {
   })
 })
 
+describe("savings goals", () => {
+  const goalById = async (id: number) =>
+    (await database.getGoals()).find((goal) => goal.id === id)!
+
+  it("adds and edits goals, rejecting invalid ones", async () => {
+    const id = await database.addGoal(" Emergency fund ", 500000, "2027-06-30")
+    expect(id).toEqual(expect.any(Number))
+    expect(await database.getGoals()).toEqual([
+      {
+        id,
+        name: "Emergency fund",
+        target_amount: 500000,
+        target_date: "2027-06-30",
+        created_at: "2026-11-26",
+        saved: 0,
+      },
+    ])
+
+    expect(await database.updateGoal(id!, "Rainy day", 600000, null)).toBe(true)
+    expect(await goalById(id!)).toMatchObject({
+      name: "Rainy day",
+      target_amount: 600000,
+      target_date: null,
+    })
+
+    expect(await database.addGoal("", 1000)).toBeNull()
+    expect(await database.addGoal("Car", 0)).toBeNull()
+    expect(await database.addGoal("Car", 1000, "2027-02-30")).toBeNull()
+    expect(await database.updateGoal(id!, "Rainy day", -5, null)).toBe(false)
+    expect(await database.getGoals()).toHaveLength(1)
+  })
+
+  it("counts money added by hand, withdrawals and linked expenses", async () => {
+    const id = (await database.addGoal("Laptop", 900000))!
+    expect(await database.addGoalContribution(id, 100000, undefined, "Already saved")).toBe(true)
+    expect(await database.addGoalContribution(id, -20000)).toBe(true)
+    await database.addExpense("Transfer to savings", 50000, false, "", null, undefined, id)
+    // An unlinked expense doesn't count
+    await database.addExpense("Bread", 1200, false, "")
+
+    expect((await goalById(id)).saved).toBe(130000)
+    // Contributions don't touch income or expenses
+    expect(await database.getTotalExpenses()).toBe(51200)
+    expect(await database.getTotalIncome()).toBe(0)
+  })
+
+  it("rejects zero amounts, future dates and withdrawing more than is saved", async () => {
+    const id = (await database.addGoal("Laptop", 900000))!
+    await database.addGoalContribution(id, 10000)
+
+    expect(await database.addGoalContribution(id, 0)).toBe(false)
+    expect(await database.addGoalContribution(id, 5000, "2026-12-01")).toBe(false)
+    expect(await database.addGoalContribution(id, -10001)).toBe(false)
+    expect(await database.addGoalContribution(999, 5000)).toBe(false)
+    expect((await goalById(id)).saved).toBe(10000)
+    // Withdrawing everything is fine
+    expect(await database.addGoalContribution(id, -10000)).toBe(true)
+  })
+
+  it("lists contributions and linked expenses newest first", async () => {
+    const id = (await database.addGoal("Rent", 1200000))!
+    await database.addGoalContribution(id, 200000, "2026-10-01", "Opening balance")
+    await database.addExpense("Savings transfer", 50000, false, "", null, "2026-11-20", id)
+    await database.addGoalContribution(id, -10000, "2026-11-25")
+
+    expect(await database.getGoalActivity(id)).toEqual([
+      { kind: "contribution", id: 2, amount: -10000, date: "2026-11-25", label: null },
+      { kind: "expense", id: 1, amount: 50000, date: "2026-11-20", label: "Savings transfer" },
+      { kind: "contribution", id: 1, amount: 200000, date: "2026-10-01", label: "Opening balance" },
+    ])
+
+    await database.deleteGoalContribution(1)
+    expect((await goalById(id)).saved).toBe(40000)
+  })
+
+  it("shows the goal's name on linked expenses", async () => {
+    const id = (await database.addGoal("Rent", 1200000))!
+    await database.addExpense("Savings transfer", 50000, false, "", null, undefined, id)
+    expect(await database.getExpenses()).toEqual([
+      expect.objectContaining({ goal_id: id, goal_name: "Rent" }),
+    ])
+  })
+
+  it("counts every month of a repeating linked expense", async () => {
+    const id = (await database.addGoal("Rent", 1200000))!
+    await database.addExpense("Monthly saving", 100000, true, "5", null, "2026-09-05", id)
+    await database.handleRecurringUpdates()
+
+    // September (the entry itself), then October and November
+    expect((await goalById(id)).saved).toBe(300000)
+    const goals = (await allRows("expenses")).map((row) => row.goal_id)
+    expect(goals).toEqual([id, id, id])
+  })
+
+  it("keeps or changes the goal when an expense is edited", async () => {
+    const rent = (await database.addGoal("Rent", 1200000))!
+    const car = (await database.addGoal("Car", 3000000))!
+    await database.addExpense("Saving", 10000, false, "", null, undefined, rent)
+    const [expense] = await allRows("expenses")
+
+    // Left out, the goal stays
+    await database.updateExpense(expense.id, "Saving", 12000, null)
+    expect((await goalById(rent)).saved).toBe(12000)
+
+    await database.updateExpense(expense.id, "Saving", 12000, null, "entry", undefined, car)
+    expect((await goalById(rent)).saved).toBe(0)
+    expect((await goalById(car)).saved).toBe(12000)
+
+    await database.updateExpense(expense.id, "Saving", 12000, null, "entry", undefined, null)
+    expect((await goalById(car)).saved).toBe(0)
+  })
+
+  it("moves only later months to another goal when edited for future months", async () => {
+    const rent = (await database.addGoal("Rent", 1200000))!
+    const car = (await database.addGoal("Car", 3000000))!
+    await database.addExpense("Monthly saving", 100000, true, "5", null, "2026-10-05", rent)
+    await database.handleRecurringUpdates() // November
+
+    const [entry] = await allRows("expenses")
+    await database.updateExpense(entry.id, "Monthly saving", 100000, null, "future", undefined, car)
+    setToday(new Date(2026, 11, 5, 12)) // 5 Dec
+    await database.handleRecurringUpdates()
+
+    expect((await goalById(rent)).saved).toBe(200000)
+    expect((await goalById(car)).saved).toBe(100000)
+  })
+
+  it("keeps linked expenses when a goal is deleted, but unlinks them", async () => {
+    const id = (await database.addGoal("Rent", 1200000))!
+    await database.addGoalContribution(id, 5000)
+    await database.addExpense("Monthly saving", 100000, true, "5", null, undefined, id)
+    const [entry] = await allRows("expenses")
+    await database.updateExpense(entry.id, "Monthly saving", 90000, null, "future", undefined, id)
+
+    expect(await database.deleteGoal(id)).toBe(true)
+    expect(await database.getGoals()).toEqual([])
+    expect(await database.getGoalActivity(id)).toEqual([])
+    expect(await allRows("expenses")).toEqual([
+      expect.objectContaining({ amount: 100000, goal_id: null, next_goal_id: null }),
+    ])
+  })
+
+  it("is cleared with all other data", async () => {
+    const id = (await database.addGoal("Rent", 1200000))!
+    await database.addGoalContribution(id, 5000)
+    await database.clearAllData()
+    expect(await database.getGoals()).toEqual([])
+    expect(await database.getGoalActivity(id)).toEqual([])
+  })
+
+  it("recognises savings categories by name", () => {
+    for (const name of ["Savings & Investments", "Savings", "Investments", "Save for rent"]) {
+      expect(database.isSavingsCategory(name)).toBe(true)
+    }
+    for (const name of ["Food & Groceries", "Transport", null, undefined, ""]) {
+      expect(database.isSavingsCategory(name)).toBe(false)
+    }
+  })
+})
+
+describe("importing", () => {
+  const entry = (
+    kind: "income" | "expense",
+    name: string,
+    amount: number,
+    date: string,
+    extra: Partial<import("../services/database").ImportEntry> = {}
+  ) => ({ kind, name, amount, date, ...extra })
+
+  it("adds income and expenses together, with their category and goal", async () => {
+    const goal = (await database.addGoal("Rent", 1200000))!
+    const food = (await database.getCategories()).find((c) => c.name === "Food & Groceries")!.id
+    const result = await database.importEntries([
+      entry("expense", " Shoprite ", 12500, "2026-11-02", { categoryId: food }),
+      entry("expense", "Savings transfer", 50000, "2026-11-03", { goalId: goal }),
+      entry("income", "Salary", 350000, "2026-11-25"),
+    ])
+
+    expect(result).toEqual({ batch: expect.any(String), income: 1, expenses: 2 })
+    expect(await database.getTotalIncome()).toBe(350000)
+    expect(await database.getExpenses()).toEqual([
+      expect.objectContaining({ item: "Savings transfer", goal_id: goal, is_recurring: 0 }),
+      expect.objectContaining({ item: "Shoprite", category_name: "Food & Groceries" }),
+    ])
+    expect((await database.getGoals())[0].saved).toBe(50000)
+  })
+
+  it("adds nothing when any entry is invalid", async () => {
+    const result = await database.importEntries([
+      entry("expense", "Fine", 100, "2026-11-02"),
+      entry("expense", "Future", 100, "2026-12-01"),
+    ])
+    expect(result).toBeNull()
+    expect(alertSpy).toHaveBeenCalledWith(
+      "Validation Error",
+      "Entry 2 (Future): Date cannot be in the future"
+    )
+    expect(await allRows("expenses")).toEqual([])
+    expect(await database.getLastImport()).toBeNull()
+  })
+
+  it("flags entries matching a recorded one by kind, date and amount", async () => {
+    await database.addExpense("Bread", 1200, false, "", null, "2026-11-02")
+    await database.addIncome("Salary", 350000, false, "", "2026-11-25")
+
+    expect(
+      await database.findPossibleDuplicates([
+        entry("expense", "POS SHOPRITE", 1200, "2026-11-02"),
+        // Only one is recorded, so a second identical purchase is new
+        entry("expense", "POS SHOPRITE", 1200, "2026-11-02"),
+        entry("expense", "Other day", 1200, "2026-11-03"),
+        entry("income", "Same amount, but income", 1200, "2026-11-02"),
+        entry("income", "SALARY NOV ACME", 350000, "2026-11-25"),
+      ])
+    ).toEqual([true, false, false, false, true])
+    expect(await database.findPossibleDuplicates([])).toEqual([])
+  })
+
+  it("remembers the category and goal of past expenses by name", async () => {
+    const goal = (await database.addGoal("Rent", 1200000))!
+    const [first, second] = await database.getCategories()
+    await database.addExpense("MTN Airtime", 1000, false, "", first.id, "2026-10-01")
+    await database.addExpense("mtn airtime", 1000, false, "", second.id, "2026-11-01")
+    await database.addExpense("Saving", 1000, false, "", first.id, "2026-11-01", goal)
+    await database.addExpense("No category", 1000, false, "")
+
+    const details = await database.getPastExpenseDetails()
+    // The latest one wins
+    expect(details.get("mtn airtime")).toEqual({ categoryId: second.id, goalId: null })
+    expect(details.get("saving")).toEqual({ categoryId: first.id, goalId: goal })
+    expect(details.has("no category")).toBe(false)
+  })
+
+  it("undoes an import, leaving other entries alone", async () => {
+    await database.addExpense("Typed in", 500, false, "")
+    const result = (await database.importEntries([
+      entry("expense", "Imported", 100, "2026-11-02"),
+      entry("income", "Imported income", 200, "2026-11-02"),
+    ]))!
+    expect(await database.getLastImport()).toEqual({
+      ...result,
+      importedAt: expect.any(String),
+    })
+
+    expect(await database.undoImport(result.batch)).toBe(2)
+    expect((await allRows("expenses")).map((row) => row.item)).toEqual(["Typed in"])
+    expect(await allRows("income")).toEqual([])
+    expect(await database.getLastImport()).toBeNull()
+  })
+})
+
 describe("backups", () => {
   const storeItem = (key: string) =>
     require("expo-secure-store").__store.get(key) ?? null
@@ -682,6 +933,9 @@ describe("backups", () => {
     const [, gym] = await allRows("expenses")
     await database.updateExpense(gym.id, "Gym", 18000, null, "future")
     await database.addPlannedPurchase("Laptop", 900000, "2027-01-15")
+    const goal = (await database.addGoal("Emergency fund", 500000, "2027-06-30"))!
+    await database.addGoalContribution(goal, 40000, "2026-11-01", "Opening balance")
+    await database.addExpense("Savings transfer", 20000, false, "", null, "2026-11-10", goal)
     await require("expo-secure-store").setItemAsync(
       database.BUDGET_THRESHOLD_KEY,
       "250000"
@@ -693,6 +947,8 @@ describe("backups", () => {
     expenses: await database.getExpenses(),
     planned: await database.getPlannedPurchases(),
     categories: await database.getCategories(),
+    goals: await database.getGoals(),
+    goalActivity: await database.getGoalActivity(1),
   })
 
   it("restores exactly what was exported, replacing what's there", async () => {

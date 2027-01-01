@@ -192,6 +192,18 @@ function AppContent() {
                   name="settingsScreen"
                   options={{ title: "Settings" }}
                 />
+                <Stack.Screen
+                  name="goalScreen"
+                  options={{ title: "Savings Goal" }}
+                />
+                <Stack.Screen
+                  name="goalFormScreen"
+                  options={{ title: "New Savings Goal" }}
+                />
+                <Stack.Screen
+                  name="importCsvScreen"
+                  options={{ title: "Import from CSV" }}
+                />
               </Stack>
             </TransactionsProvider>
           </BudgetProvider>

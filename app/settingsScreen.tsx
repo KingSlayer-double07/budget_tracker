@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from "react"
+import React, { useCallback, useEffect, useState } from "react"
 import { ScrollView, View, Text, Switch, Alert, Pressable } from "react-native"
+import { useFocusEffect, useRouter } from "expo-router"
 import { AuthenticationService } from "../services/AuthenticationService"
 import { SecureStorageService } from "../services/SecureStorageService"
 import { useBudget } from "../context/BudgetContext"
@@ -8,6 +9,9 @@ import {
   checkBudgetThreshold,
   BUDGET_ALERT_MONTH_KEY,
   toLocalDateString,
+  getLastImport,
+  undoImport,
+  LastImport,
 } from "../services/database"
 import { useAuth } from "../context/AuthContext"
 import CategoryManager from "../components/CategoryManager"
@@ -33,7 +37,17 @@ export default function SettingsScreen() {
   const [undoAvailable, setUndoAvailable] = useState(false)
   // Disables the backup buttons while one is running
   const [backupBusy, setBackupBusy] = useState(false)
+  // The last CSV import, while it can be undone
+  const [lastImport, setLastImport] = useState<LastImport | null>(null)
   const { refreshData } = useBudget()
+  const router = useRouter()
+
+  // Coming back from the import screen may have added an import to undo
+  useFocusEffect(
+    useCallback(() => {
+      getLastImport().then(setLastImport)
+    }, [])
+  )
   const authService = AuthenticationService.getInstance()
   // The passcode prompt is rendered once by the root layout
   const { isAuthenticated, handleAuthentication, authError } = useAuth()
@@ -271,6 +285,32 @@ export default function SettingsScreen() {
     )
   }
 
+  const handleUndoImport = () => {
+    if (!lastImport) return
+    const count = lastImport.income + lastImport.expenses
+    Alert.alert(
+      "Undo Last Import",
+      `This removes the ${count} ${count === 1 ? "entry" : "entries"} imported on ${formatTimestamp(lastImport.importedAt)}, including any changes made to them since.`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Undo Import",
+          style: "destructive",
+          onPress: async () => {
+            const removed = await undoImport(lastImport.batch)
+            if (removed === null) return
+            setLastImport(null)
+            await refreshData()
+            Alert.alert(
+              "Import undone",
+              `Removed ${removed} ${removed === 1 ? "entry" : "entries"}.`
+            )
+          },
+        },
+      ]
+    )
+  }
+
   // Local date of an ISO timestamp, e.g. "27 Nov 2026"
   const formatTimestamp = (iso: string) =>
     formatDate(toLocalDateString(new Date(iso)))
@@ -291,6 +331,7 @@ export default function SettingsScreen() {
             try {
               const success = await clearAllData()
               if (success) {
+                setLastImport(null)
                 await refreshData()
                 Alert.alert("Success", "All data has been cleared")
               } else {
@@ -431,11 +472,33 @@ export default function SettingsScreen() {
             )}
           </Card>
 
+          <Text style={styles.groupLabel}>Import</Text>
+          <Card style={styles.card}>
+            <Text style={styles.settingHint}>
+              Add income and expenses from a CSV file, such as a statement
+              downloaded from your bank. You'll check every row before it's
+              added.
+            </Text>
+            <Button
+              title="Import from CSV"
+              variant="secondary"
+              onPress={() => router.push("/importCsvScreen")}
+            />
+            {lastImport && (
+              <Pressable
+                onPress={handleUndoImport}
+                hitSlop={8}
+                style={styles.linkButton}>
+                <Text style={styles.dangerLink}>Undo last import</Text>
+              </Pressable>
+            )}
+          </Card>
+
           <Text style={styles.groupLabel}>Data</Text>
           <Card style={styles.card}>
             <Text style={styles.settingHint}>
-              Deletes all income, expenses and planned purchases on this phone.
-              This can't be undone.
+              Deletes all income, expenses, planned purchases and savings goals
+              on this phone. This can't be undone.
             </Text>
             <Button
               title="Clear All Data"

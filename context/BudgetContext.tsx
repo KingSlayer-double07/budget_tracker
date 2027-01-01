@@ -36,6 +36,13 @@ import {
   getMonthlyIncome,
   getMonthlyExpenses,
   BUDGET_THRESHOLD_KEY,
+  getGoals,
+  addGoal,
+  updateGoal,
+  deleteGoal,
+  addGoalContribution,
+  deleteGoalContribution,
+  SavingsGoal,
 } from "../services/database"
 import { SecureStorageService } from "../services/SecureStorageService"
 
@@ -47,6 +54,7 @@ interface BudgetContextType {
   expenseList: any[]
   plannedPurchases: any[]
   categories: Category[]
+  goals: SavingsGoal[]
   // This month's spending per category, largest first
   categoryTotals: CategoryTotal[]
   // Current month's totals and the monthly budget (null when not set)
@@ -64,13 +72,15 @@ interface BudgetContextType {
     recurringDate: string,
     date?: string
   ) => Promise<boolean>
+  // `goalId` is the savings goal the expense counts towards
   addNewExpense: (
     item: string,
     amount: number,
     isRecurring: boolean,
     recurringDate: string,
     categoryId?: number | null,
-    date?: string
+    date?: string,
+    goalId?: number | null
   ) => Promise<boolean>
   addNewPlannedPurchase: (
     item: string,
@@ -104,8 +114,30 @@ interface BudgetContextType {
     amount: number,
     categoryId: number | null,
     scope?: EditScope,
-    date?: string
+    date?: string,
+    goalId?: number | null
   ) => Promise<boolean>
+  // Resolves to the new goal's id, or null when it couldn't be added
+  addNewGoal: (
+    name: string,
+    targetAmount: number,
+    targetDate: string | null
+  ) => Promise<number | null>
+  editGoal: (
+    id: number,
+    name: string,
+    targetAmount: number,
+    targetDate: string | null
+  ) => Promise<boolean>
+  removeGoal: (id: number) => Promise<boolean>
+  // A negative amount withdraws from the goal
+  addToGoal: (
+    goalId: number,
+    amount: number,
+    date?: string,
+    note?: string
+  ) => Promise<boolean>
+  removeGoalContribution: (id: number) => Promise<boolean>
 }
 
 const BudgetContext = createContext<BudgetContextType | undefined>(undefined)
@@ -120,6 +152,7 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({
   const [expenseList, setExpenseList] = useState<any[]>([])
   const [plannedPurchases, setPlannedPurchases] = useState<any[]>([])
   const [categories, setCategories] = useState<Category[]>([])
+  const [goals, setGoals] = useState<SavingsGoal[]>([])
   const [categoryTotals, setCategoryTotals] = useState<CategoryTotal[]>([])
   const [monthlyIncome, setMonthlyIncome] = useState(0)
   const [monthlyExpenses, setMonthlyExpenses] = useState(0)
@@ -146,6 +179,7 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({
         incomeThisMonth,
         expensesThisMonth,
         budgetSetting,
+        goalList,
       ] = await Promise.all([
         getIncome(),
         getExpenses(),
@@ -158,6 +192,7 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({
         getMonthlyIncome(),
         getMonthlyExpenses(),
         SecureStorageService.getInstance().getSecureItem(BUDGET_THRESHOLD_KEY),
+        getGoals(),
       ])
 
       setIncomeList(income)
@@ -167,6 +202,7 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({
       setTotalExpenses(expensesTotal)
       setBalance(currentBalance)
       setCategories(categoryList)
+      setGoals(goalList)
       setCategoryTotals(monthlyCategoryTotals)
       setMonthlyIncome(incomeThisMonth)
       setMonthlyExpenses(expensesThisMonth)
@@ -229,10 +265,19 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({
     isRecurring: boolean,
     recurringDate: string,
     categoryId: number | null = null,
-    date?: string
+    date?: string,
+    goalId: number | null = null
   ): Promise<boolean> =>
     refreshAfterAdding(
-      await addExpense(item, amount, isRecurring, recurringDate, categoryId, date),
+      await addExpense(
+        item,
+        amount,
+        isRecurring,
+        recurringDate,
+        categoryId,
+        date,
+        goalId
+      ),
       isRecurring
     )
 
@@ -332,8 +377,37 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({
     amount: number,
     categoryId: number | null,
     scope?: EditScope,
-    date?: string
-  ) => refreshAfter(updateExpense(id, item, amount, categoryId, scope, date))
+    date?: string,
+    goalId?: number | null
+  ) =>
+    refreshAfter(
+      updateExpense(id, item, amount, categoryId, scope, date, goalId)
+    )
+
+  const addNewGoal = async (
+    name: string,
+    targetAmount: number,
+    targetDate: string | null
+  ) => {
+    const id = await addGoal(name, targetAmount, targetDate)
+    if (id !== null) await fetchData()
+    return id
+  }
+  const editGoal = (
+    id: number,
+    name: string,
+    targetAmount: number,
+    targetDate: string | null
+  ) => refreshAfter(updateGoal(id, name, targetAmount, targetDate))
+  const removeGoal = (id: number) => refreshAfter(deleteGoal(id))
+  const addToGoal = (
+    goalId: number,
+    amount: number,
+    date?: string,
+    note?: string
+  ) => refreshAfter(addGoalContribution(goalId, amount, date, note))
+  const removeGoalContribution = (id: number) =>
+    refreshAfter(deleteGoalContribution(id))
 
   return (
     <BudgetContext.Provider
@@ -345,6 +419,7 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({
         expenseList,
         plannedPurchases,
         categories,
+        goals,
         categoryTotals,
         monthlyIncome,
         monthlyExpenses,
@@ -366,6 +441,11 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({
         // changeExpenseCategory,
         editIncome,
         editExpense,
+        addNewGoal,
+        editGoal,
+        removeGoal,
+        addToGoal,
+        removeGoalContribution,
       }}>
       {children}
     </BudgetContext.Provider>

@@ -30,6 +30,9 @@ interface Expense {
   next_name: string | null
   next_amount: number | null
   next_category_id: number | null
+  // Savings goal the expense counts towards, now and in later months
+  goal_id: number | null
+  next_goal_id: number | null
 }
 
 export interface Category {
@@ -54,6 +57,35 @@ export const DEFAULT_CATEGORIES = [
 
 // Label for expenses without a category
 export const UNCATEGORIZED = "Uncategorized"
+
+// Whether expenses in a category can count towards a savings goal, e.g.
+// "Savings & Investments" (matched by name, so it survives renames that keep
+// the meaning)
+export const isSavingsCategory = (name: string | null | undefined): boolean =>
+  !!name && /sav(e|ing)|invest/i.test(name)
+
+export interface SavingsGoal {
+  id: number
+  name: string
+  target_amount: number
+  // YYYY-MM-DD to reach the target by, or null
+  target_date: string | null
+  created_at: string
+  // Money added by hand (less withdrawals) plus linked expenses
+  saved: number
+}
+
+// One movement of money in or out of a goal, newest first in getGoalActivity
+export interface GoalActivity {
+  // "contribution" rows are added by hand; "expense" rows are linked expenses
+  kind: "contribution" | "expense"
+  id: number
+  // Negative for withdrawals
+  amount: number
+  date: string
+  // The contribution's note, or the expense's name
+  label: string | null
+}
 
 interface PlannedPurchase {
   id: number
@@ -295,14 +327,40 @@ export const initializeDatabase = async (): Promise<boolean> => {
       await db.execAsync("ALTER TABLE expenses ADD COLUMN category_id INTEGER;")
     }
 
+    // Savings goals, and money put towards them by hand. Expenses linked to a
+    // goal (expenses.goal_id) count towards it as well.
+    await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS savings_goals (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        target_amount REAL NOT NULL,
+        target_date TEXT,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS goal_contributions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        goal_id INTEGER NOT NULL,
+        amount REAL NOT NULL,
+        date TEXT NOT NULL,
+        note TEXT
+      );
+    `)
+
     // Future-month values for repeating entries, so editing what later months
-    // record doesn't rewrite the month the entry was first added in
+    // record doesn't rewrite the month the entry was first added in; the
+    // savings goal an expense counts towards; and which CSV import added an
+    // entry, so the import can be undone
     const nextColumns: [string, string][] = [
       ["income", "next_name TEXT"],
       ["income", "next_amount REAL"],
       ["expenses", "next_name TEXT"],
       ["expenses", "next_amount REAL"],
       ["expenses", "next_category_id INTEGER"],
+      ["expenses", "goal_id INTEGER"],
+      ["expenses", "next_goal_id INTEGER"],
+      ["income", "import_batch TEXT"],
+      ["expenses", "import_batch TEXT"],
     ]
     for (const [table, definition] of nextColumns) {
       const name = definition.split(" ")[0]
@@ -433,8 +491,10 @@ export const getExpenses = async () => {
   return (
     (await safeDatabaseOperation(async (db) => {
       const results = await db.getAllAsync(
-        `SELECT e.*, c.name AS category_name FROM expenses e
+        `SELECT e.*, c.name AS category_name, g.name AS goal_name
+         FROM expenses e
          LEFT JOIN categories c ON c.id = e.category_id
+         LEFT JOIN savings_goals g ON g.id = e.goal_id
          ORDER BY e.date DESC, e.id DESC;`
       )
       return results
@@ -678,14 +738,16 @@ export const addIncome = async (
   )
 }
 
-// `date` works as for addIncome
+// `date` works as for addIncome. `goalId` links the expense to a savings goal
+// it counts towards; a repeating expense's later months count too.
 export const addExpense = async (
   item: string,
   amount: number,
   isRecurring: boolean,
   recurringDate: string,
   categoryId: number | null = null,
-  date?: string
+  date?: string,
+  goalId: number | null = null
 ): Promise<boolean> => {
   if (!validateEntryDate(date)) return false
 
@@ -716,7 +778,7 @@ export const addExpense = async (
       const recurringDates = isRecurring ? recurringDate : null
 
       await db.runAsync(
-        "INSERT INTO expenses (item, amount, date, is_recurring, recurring_date, category_id) VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO expenses (item, amount, date, is_recurring, recurring_date, category_id, goal_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
         [
           item.trim(),
           amount,
@@ -724,6 +786,7 @@ export const addExpense = async (
           isRecurring ? 1 : 0,
           recurringDates,
           categoryId,
+          goalId,
         ]
       )
 
@@ -829,14 +892,16 @@ export const updateIncome = async (
 }
 
 // Change an expense's name, amount and category
-// `date` works as for updateIncome
+// `date` works as for updateIncome. `goalId` changes the savings goal the
+// expense counts towards; left out, the goal stays as it is.
 export const updateExpense = async (
   id: number,
   item: string,
   amount: number,
   categoryId: number | null,
   scope: EditScope = "entry",
-  date?: string
+  date?: string,
+  goalId?: number | null
 ): Promise<boolean> => {
   if (!validateEdit(item, "Item name", amount)) return false
   if (!validateEntryDate(date)) return false
@@ -849,22 +914,34 @@ export const updateExpense = async (
       if (!entry) return false
       const name = item.trim()
       if (scope === "future" && entry.is_recurring) {
+        const edited = entry.next_amount !== null
+        const goal =
+          goalId !== undefined
+            ? goalId
+            : edited
+              ? entry.next_goal_id
+              : entry.goal_id
         // Matching the entry again means later months simply follow it
         const same =
           name === entry.item &&
           amount === entry.amount &&
-          categoryId === entry.category_id
+          categoryId === entry.category_id &&
+          goal === entry.goal_id
         await db.runAsync(
           `UPDATE expenses SET next_name = ?, next_amount = ?,
-           next_category_id = ? WHERE id = ?`,
-          same ? [null, null, null, id] : [name, amount, categoryId, id]
+           next_category_id = ?, next_goal_id = ? WHERE id = ?`,
+          same
+            ? [null, null, null, null, id]
+            : [name, amount, categoryId, goal, id]
         )
       } else {
+        const goal = goalId !== undefined ? goalId : entry.goal_id
         await db.runAsync(
           `UPDATE expenses SET item = ?, amount = ?, category_id = ?,
-           date = COALESCE(?, date), next_name = NULL, next_amount = NULL,
-           next_category_id = NULL WHERE id = ?`,
-          [name, amount, categoryId, date ?? null, id]
+           goal_id = ?, date = COALESCE(?, date), next_name = NULL,
+           next_amount = NULL, next_category_id = NULL, next_goal_id = NULL
+           WHERE id = ?`,
+          [name, amount, categoryId, goal, date ?? null, id]
         )
       }
       return true
@@ -984,14 +1061,15 @@ const processRecurringTable = async (
     const nextName = edited ? entry.next_name ?? name : name
     const nextAmount = edited ? entry.next_amount! : entry.amount
     const nextCategory = edited ? entry.next_category_id : entry.category_id
+    const nextGoal = edited ? entry.next_goal_id : entry.goal_id
 
     for (const due of dueDatesBetween(dayOfMonth, after, today)) {
       // Occurrences are plain entries so only the original keeps recurring;
-      // expense occurrences keep the category in effect
+      // expense occurrences keep the category and savings goal in effect
       if (table === "expenses") {
         await database.runAsync(
-          "INSERT INTO expenses (item, amount, date, is_recurring, recurring_date, category_id) VALUES (?, ?, ?, 0, NULL, ?)",
-          [nextName, nextAmount, due, nextCategory ?? null]
+          "INSERT INTO expenses (item, amount, date, is_recurring, recurring_date, category_id, goal_id) VALUES (?, ?, ?, 0, NULL, ?, ?)",
+          [nextName, nextAmount, due, nextCategory ?? null, nextGoal ?? null]
         )
       } else {
         await database.runAsync(
@@ -1162,6 +1240,394 @@ export const getMonthlyExpensesByCategory = async (
   }))
 }
 
+// ---- Savings goals ----
+
+// Check a goal's name, target and optional target date, alerting on the first
+// problem
+const validateGoal = (
+  name: string,
+  targetAmount: number,
+  targetDate: string | null
+) => {
+  const results = [
+    validateString(name, "Goal name", 60),
+    validateAmount(targetAmount),
+    targetAmount > 0
+      ? { isValid: true }
+      : { isValid: false, error: "Target amount must be more than zero" },
+    targetDate ? validateFullDate(targetDate, true) : { isValid: true },
+  ]
+  for (const result of results) {
+    if (!result.isValid) {
+      Alert.alert("Validation Error", result.error)
+      return false
+    }
+  }
+  return true
+}
+
+// What each goal has saved: contributions plus linked expenses
+const goalsQuery = `SELECT g.*,
+    COALESCE((SELECT SUM(amount) FROM goal_contributions c
+              WHERE c.goal_id = g.id), 0)
+  + COALESCE((SELECT SUM(amount) FROM expenses e
+              WHERE e.goal_id = g.id), 0) AS saved
+  FROM savings_goals g`
+
+export const getGoals = async (): Promise<SavingsGoal[]> => {
+  return (
+    (await safeDatabaseOperation((db) =>
+      db.getAllAsync<SavingsGoal>(`${goalsQuery} ORDER BY g.id`)
+    )) || []
+  )
+}
+
+export const getGoal = async (id: number): Promise<SavingsGoal | null> => {
+  return safeDatabaseOperation((db) =>
+    db.getFirstAsync<SavingsGoal>(`${goalsQuery} WHERE g.id = ?`, [id])
+  )
+}
+
+// Returns the new goal's id, or null when it couldn't be added
+export const addGoal = async (
+  name: string,
+  targetAmount: number,
+  targetDate: string | null = null
+): Promise<number | null> => {
+  if (!validateGoal(name, targetAmount, targetDate)) return null
+  return safeDatabaseOperation(async (db) => {
+    const result = await db.runAsync(
+      `INSERT INTO savings_goals (name, target_amount, target_date, created_at)
+       VALUES (?, ?, ?, ?)`,
+      [name.trim(), targetAmount, targetDate, toLocalDateString(new Date())]
+    )
+    return result.lastInsertRowId
+  })
+}
+
+export const updateGoal = async (
+  id: number,
+  name: string,
+  targetAmount: number,
+  targetDate: string | null
+): Promise<boolean> => {
+  if (!validateGoal(name, targetAmount, targetDate)) return false
+  return (
+    (await safeDatabaseOperation(async (db) => {
+      await db.runAsync(
+        `UPDATE savings_goals SET name = ?, target_amount = ?, target_date = ?
+         WHERE id = ?`,
+        [name.trim(), targetAmount, targetDate, id]
+      )
+      return true
+    })) || false
+  )
+}
+
+// Remove a goal and the money added to it by hand. Linked expenses are kept
+// (they were still spent) but no longer count towards a goal.
+export const deleteGoal = async (id: number): Promise<boolean> => {
+  return (
+    (await safeDatabaseOperation(async (db) => {
+      await db.execAsync("BEGIN TRANSACTION")
+      try {
+        await db.runAsync("DELETE FROM goal_contributions WHERE goal_id = ?", [
+          id,
+        ])
+        await db.runAsync(
+          "UPDATE expenses SET goal_id = NULL WHERE goal_id = ?",
+          [id]
+        )
+        await db.runAsync(
+          "UPDATE expenses SET next_goal_id = NULL WHERE next_goal_id = ?",
+          [id]
+        )
+        await db.runAsync("DELETE FROM savings_goals WHERE id = ?", [id])
+        await db.execAsync("COMMIT")
+        return true
+      } catch (error) {
+        await db.execAsync("ROLLBACK")
+        throw error
+      }
+    })) || false
+  )
+}
+
+// Add money to a goal by hand (a negative amount withdraws it). This only
+// changes the goal, not income or expenses: use it for money already saved
+// elsewhere. `date` (YYYY-MM-DD) defaults to today.
+export const addGoalContribution = async (
+  goalId: number,
+  amount: number,
+  date?: string,
+  note?: string
+): Promise<boolean> => {
+  if (!validateEntryDate(date)) return false
+  const amountValidation = validateAmount(Math.abs(amount))
+  if (!amountValidation.isValid || amount === 0) {
+    Alert.alert(
+      "Validation Error",
+      amountValidation.error ?? "Amount must be more than zero"
+    )
+    return false
+  }
+  return (
+    (await safeDatabaseOperation(async (db) => {
+      const goal = await db.getFirstAsync<SavingsGoal>(
+        `${goalsQuery} WHERE g.id = ?`,
+        [goalId]
+      )
+      if (!goal) {
+        Alert.alert("Error", "Goal not found")
+        return false
+      }
+      if (amount < 0 && goal.saved + amount < 0) {
+        Alert.alert(
+          "Validation Error",
+          `You can't withdraw more than the ${goal.saved.toLocaleString()} NGN saved`
+        )
+        return false
+      }
+      await db.runAsync(
+        "INSERT INTO goal_contributions (goal_id, amount, date, note) VALUES (?, ?, ?, ?)",
+        [
+          goalId,
+          amount,
+          date ?? toLocalDateString(new Date()),
+          note?.trim() || null,
+        ]
+      )
+      return true
+    })) || false
+  )
+}
+
+export const deleteGoalContribution = async (id: number): Promise<boolean> => {
+  return (
+    (await safeDatabaseOperation(async (db) => {
+      await db.runAsync("DELETE FROM goal_contributions WHERE id = ?", [id])
+      return true
+    })) || false
+  )
+}
+
+// Contributions and linked expenses of a goal, newest first
+export const getGoalActivity = async (
+  goalId: number
+): Promise<GoalActivity[]> => {
+  return (
+    (await safeDatabaseOperation((db) =>
+      db.getAllAsync<GoalActivity>(
+        `SELECT 'contribution' AS kind, id, amount, date, note AS label
+         FROM goal_contributions WHERE goal_id = ?
+         UNION ALL
+         SELECT 'expense' AS kind, id, amount, date, item AS label
+         FROM expenses WHERE goal_id = ?
+         ORDER BY date DESC, id DESC`,
+        [goalId, goalId]
+      )
+    )) || []
+  )
+}
+
+// ---- Importing ----
+
+export interface ImportEntry {
+  kind: "income" | "expense"
+  name: string
+  amount: number
+  // YYYY-MM-DD
+  date: string
+  // Expenses only
+  categoryId?: number | null
+  goalId?: number | null
+}
+
+export interface ImportResult {
+  // Identifies the import's entries, for undoImport
+  batch: string
+  income: number
+  expenses: number
+}
+
+// What was last imported, so it can be undone from Settings
+export const LAST_IMPORT_KEY = "last_import"
+
+export interface LastImport extends ImportResult {
+  // ISO time of the import
+  importedAt: string
+}
+
+// Which entries look like ones already recorded: the same kind, date and
+// amount. Names are ignored, as a bank's narration rarely matches what was
+// typed in. Each recorded entry matches at most one imported entry, so two
+// identical purchases on one day are both kept when only one is recorded.
+export const findPossibleDuplicates = async (
+  entries: Pick<ImportEntry, "kind" | "date" | "amount">[]
+): Promise<boolean[]> => {
+  if (entries.length === 0) return []
+  const dates = entries.map((entry) => entry.date).sort()
+  const [from, to] = [dates[0], dates[dates.length - 1]]
+  const recorded =
+    (await safeDatabaseOperation((db) =>
+      db.getAllAsync<{ kind: string; date: string; amount: number }>(
+        `SELECT 'income' AS kind, substr(date, 1, 10) AS date, amount FROM income
+         WHERE substr(date, 1, 10) BETWEEN ? AND ?
+         UNION ALL
+         SELECT 'expense' AS kind, substr(date, 1, 10) AS date, amount FROM expenses
+         WHERE substr(date, 1, 10) BETWEEN ? AND ?`,
+        [from, to, from, to]
+      )
+    )) || []
+
+  const key = (entry: { kind: string; date: string; amount: number }) =>
+    `${entry.kind}|${entry.date}|${entry.amount}`
+  const counts = new Map<string, number>()
+  for (const entry of recorded) {
+    counts.set(key(entry), (counts.get(key(entry)) ?? 0) + 1)
+  }
+  return entries.map((entry) => {
+    const left = counts.get(key(entry)) ?? 0
+    if (left === 0) return false
+    counts.set(key(entry), left - 1)
+    return true
+  })
+}
+
+// The category and savings goal of the latest expense with each name
+// (lower-cased), for filling in imported expenses that were seen before
+export const getPastExpenseDetails = async (): Promise<
+  Map<string, { categoryId: number | null; goalId: number | null }>
+> => {
+  const rows =
+    (await safeDatabaseOperation((db) =>
+      db.getAllAsync<{
+        item: string
+        category_id: number | null
+        goal_id: number | null
+      }>(
+        `SELECT item, category_id, goal_id FROM expenses
+         WHERE category_id IS NOT NULL ORDER BY date, id`
+      )
+    )) || []
+  const details = new Map<
+    string,
+    { categoryId: number | null; goalId: number | null }
+  >()
+  for (const row of rows) {
+    details.set(row.item.trim().toLowerCase(), {
+      categoryId: row.category_id,
+      goalId: row.goal_id,
+    })
+  }
+  return details
+}
+
+// Add imported entries all together: if any can't be added, none are.
+// Returns how many of each were added, or null when nothing was.
+export const importEntries = async (
+  entries: ImportEntry[]
+): Promise<ImportResult | null> => {
+  for (const [index, entry] of entries.entries()) {
+    const results = [
+      validateString(entry.name, "Name"),
+      validateAmount(entry.amount),
+      entry.amount > 0
+        ? { isValid: true }
+        : { isValid: false, error: "Amount must be more than zero" },
+      validateFullDate(entry.date),
+    ]
+    const problem = results.find((result) => !result.isValid)
+    if (problem) {
+      Alert.alert(
+        "Validation Error",
+        `Entry ${index + 1} (${entry.name || "no name"}): ${problem.error}`
+      )
+      return null
+    }
+  }
+
+  const batch = String(Date.now())
+  const result = await safeDatabaseOperation(async (db) => {
+    await db.execAsync("BEGIN TRANSACTION")
+    try {
+      for (const entry of entries) {
+        if (entry.kind === "income") {
+          await db.runAsync(
+            "INSERT INTO income (source, amount, date, import_batch) VALUES (?, ?, ?, ?)",
+            [entry.name.trim(), entry.amount, entry.date, batch]
+          )
+        } else {
+          await db.runAsync(
+            `INSERT INTO expenses (item, amount, date, category_id, goal_id, import_batch)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+            [
+              entry.name.trim(),
+              entry.amount,
+              entry.date,
+              entry.categoryId ?? null,
+              entry.goalId ?? null,
+              batch,
+            ]
+          )
+        }
+      }
+      await db.execAsync("COMMIT")
+    } catch (error) {
+      await db.execAsync("ROLLBACK")
+      throw error
+    }
+    return {
+      batch,
+      income: entries.filter((entry) => entry.kind === "income").length,
+      expenses: entries.filter((entry) => entry.kind === "expense").length,
+    }
+  })
+  if (!result) return null
+
+  const lastImport: LastImport = { ...result, importedAt: new Date().toISOString() }
+  await SecureStorageService.getInstance().saveSecureItem(
+    LAST_IMPORT_KEY,
+    JSON.stringify(lastImport)
+  )
+  return result
+}
+
+// The last import, or null if there's none to undo
+export const getLastImport = async (): Promise<LastImport | null> => {
+  const stored = await SecureStorageService.getInstance().getSecureItem(
+    LAST_IMPORT_KEY
+  )
+  if (!stored) return null
+  try {
+    return JSON.parse(stored) as LastImport
+  } catch {
+    return null
+  }
+}
+
+// Remove every entry an import added (including any edited since). Returns
+// how many were removed, or null if that failed.
+export const undoImport = async (batch: string): Promise<number | null> => {
+  const removed = await safeDatabaseOperation(async (db) => {
+    const income = await db.runAsync(
+      "DELETE FROM income WHERE import_batch = ?",
+      [batch]
+    )
+    const expenses = await db.runAsync(
+      "DELETE FROM expenses WHERE import_batch = ?",
+      [batch]
+    )
+    return income.changes + expenses.changes
+  })
+  if (removed === null) return null
+  const last = await getLastImport()
+  if (last?.batch === batch) {
+    await SecureStorageService.getInstance().deleteSecureItem(LAST_IMPORT_KEY)
+  }
+  return removed
+}
+
 export const clearIncomeTable = async (): Promise<boolean> => {
   return (
     (await safeDatabaseOperation(async (db) => {
@@ -1190,25 +1656,35 @@ export const clearPlannedPurchasesTable = async (): Promise<boolean> => {
 }
 
 export const clearAllData = async (): Promise<boolean> => {
-  return (
+  const cleared =
     (await safeDatabaseOperation(async (db) => {
       await db.runAsync("DELETE FROM income;")
       await db.runAsync("DELETE FROM expenses;")
       await db.runAsync("DELETE FROM planned_purchases;")
       await db.runAsync("DELETE FROM savings;")
+      await db.runAsync("DELETE FROM goal_contributions;")
+      await db.runAsync("DELETE FROM savings_goals;")
       return true
     })) || false
-  )
+  // Nothing imported is left to undo
+  if (cleared) {
+    await SecureStorageService.getInstance().deleteSecureItem(LAST_IMPORT_KEY)
+  }
+  return cleared
 }
 
 // ---- Backups ----
 
 export const BACKUP_FORMAT = "budget-tracker-backup"
-export const BACKUP_VERSION = 1
+// 2 added savings goals; older versions of the app would leave them out
+export const BACKUP_VERSION = 2
 
-// Restored in this order, so categories exist before expenses refer to them
+// Restored in this order, so categories and goals exist before expenses refer
+// to them
 const BACKUP_TABLES = [
   "categories",
+  "savings_goals",
+  "goal_contributions",
   "income",
   "expenses",
   "planned_purchases",
